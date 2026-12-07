@@ -178,7 +178,9 @@ function ThemeImplementation(props: ThemeProviderProps) {
   // DOM application is an effect — it syncs with an external system (the DOM).
   // Transitions are suppressed only on an actual change, never on the initial
   // adoption (which has nothing to cross-fade from).
-  if (!isServer) {
+  // Created on the server too (its effects never run there): Solid 2 hydration ids count every
+  // computation, so a client-only effect shifts every id under the provider and breaks hydration.
+  {
     let prev: Theme | undefined
     createEffect(
       () => resolve(props.forcedTheme ?? preference()),
