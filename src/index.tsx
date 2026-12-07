@@ -183,13 +183,13 @@ function ThemeImplementation(props: ThemeProviderProps) {
   {
     let prev: Theme | undefined
     createEffect(
-      () => resolve(props.forcedTheme ?? preference()),
-      (mode) => {
-        if (props.disableTransitionOnChange && prev !== undefined && prev !== mode) {
+      () => ({ mode: resolve(props.forcedTheme ?? preference()), cfg: config(), quiet: props.disableTransitionOnChange }),
+      ({ mode, cfg, quiet }) => {
+        if (quiet && prev !== undefined && prev !== mode) {
           suppressTransitionsOnce()
         }
         prev = mode
-        applyTheme(config(), mode, document.documentElement)
+        applyTheme(cfg, mode, document.documentElement)
       },
     )
   }
