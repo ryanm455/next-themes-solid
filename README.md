@@ -3,10 +3,10 @@
 Zero-flash SSR dark mode and multi-theme switching for **Solid 2** — zero runtime dependencies, ~440 B gz inline script, ~1.8 kB gz client bundle.
 
 - **No flash on load** — pre-paint `<script>` applies the stored or OS theme before first paint (XSS-escaped)
-- **Zero runtime dependencies** — no `@solid-primitives/*` or extra runtime packages
+- **Zero runtime dependencies** — tiny footprint with only `solid-js` and `@solidjs/web` as peers
 - **System-aware & synced** — tracks `prefers-color-scheme` live and syncs across browser tabs via `storage` events
 - **One theme applier** — `themeScript()` and `<ThemeProvider>` share `applyTheme`, so SSR and hydration never disagree
-- **Solid 2 native** — ships compiled ESM (`server.js`/`client.js`) plus `"solid"` JSX export condition; no bundler plugin hacks
+- **Solid 2 native** — works out of the box with SSR and client builds, with no bundler config needed
 - **Multi-theme ready** — `class`, `data-*`, multiple attributes, custom value maps, `forcedTheme`, and CSP `nonce`
 
 ---
