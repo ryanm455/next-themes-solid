@@ -1,5 +1,5 @@
-import { createRootRoute, Outlet, ScrollRestoration } from '@tanstack/solid-router'
-import { Meta, Scripts } from '@tanstack/start'
+import { createRootRoute, HeadContent, Outlet, Scripts } from '@tanstack/solid-router'
+import { HydrationScript } from '@solidjs/web'
 import { ThemeProvider } from 'next-themes-solid'
 import { themeScript } from 'next-themes-solid/script'
 
@@ -13,20 +13,20 @@ function Root() {
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <HydrationScript />
         {/*
-          Place themeScript() in <head> — before any CSS or body content.
-          This is what prevents the flash. Pass injectScript={false} to the
-          provider so it doesn't also inject it down in the body.
+          Place themeScript() in <head> before <HeadContent /> (and any route
+          stylesheets) so it runs before first paint. Pass injectScript={false}
+          to the provider so it does not inject a second copy in <body>.
         */}
         <script innerHTML={themeScript({ attribute: 'class', defaultTheme: 'system' })} />
-        <Meta />
+        <HeadContent />
       </head>
       <body>
         <ThemeProvider attribute="class" defaultTheme="system" injectScript={false}>
-          <ScrollRestoration />
           <Outlet />
-          <Scripts />
         </ThemeProvider>
+        <Scripts />
       </body>
     </html>
   )

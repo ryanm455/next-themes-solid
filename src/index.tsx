@@ -1,17 +1,15 @@
-import { createMediaQuery } from '@solid-primitives/media'
-import { makePersisted, storageSync } from '@solid-primitives/storage'
 import {
   createContext,
   createEffect,
   createMemo,
   createSignal,
+  onCleanup,
   Show,
   untrack,
   useContext,
   type Accessor,
 } from 'solid-js'
-import { isServer } from '@solidjs/web'
-import type { JSX } from '@solidjs/web'
+import { isServer, type JSX } from '@solidjs/web'
 
 import {
   applyTheme,
@@ -20,31 +18,29 @@ import {
   themeScript,
   type ThemeAttribute,
   type ThemeConfig,
-} from './script'
+} from './script.js'
 
 export {
   themeScript,
   type ThemeAttribute,
   type ThemeConfig,
   type ThemeScriptOptions,
-} from './script'
+} from './script.js'
 
 /**
- * No-flash, system-aware theming for SolidJS / TanStack Start (Solid).
+ * No-flash, system-aware theming for Solid 2 and TanStack Start.
  *
- * Feature-complete against the next-themes contract this package replaces,
- * reimplemented solid-first:
+ * Feature-complete against the next-themes contract with zero runtime
+ * dependencies, built solid-first:
  *
  * - **One applier, two callers.** The provider and the pre-paint script share
  *   a single `applyTheme` implementation (see `./script`), so they cannot
  *   disagree about what a theme means — a disagreement is exactly a flash.
- * - **Persistence** via `@solid-primitives/storage` (`makePersisted`) with an
- *   identity codec, so localStorage holds `dark` — not `"dark"` — keeping the
- *   pre-paint script and any external reader compatible.
- * - **Live system tracking** via `@solid-primitives/media`
- *   (`createMediaQuery`): OS switches update `system` followers instantly.
- * - **Cross-tab sync** via `@solid-primitives/storage`'s `storageSync`:
- *   changes made in another tab are adopted automatically.
+ * - **Persistence & cross-tab sync** via a small SSR-safe `localStorage` signal
+ *   with an identity codec (`dark`, not `"dark"`) and `storage` event listener,
+ *   wrapped in `try/catch` so restricted storage never throws.
+ * - **Live system tracking** via `matchMedia(MEDIA)` with a `change` listener
+ *   cleaned up on dispose: OS switches update `system` followers instantly.
  * - **Zero unnecessary effects**: DOM application is a `createEffect`
  *   (external system sync) while all derived values are `createMemo`.
  *
@@ -90,7 +86,7 @@ export type ThemeProviderProps = {
   injectScript?: boolean
 }
 
-type ThemeContextValue = {
+export type ThemeContextValue = {
   themes: Theme[]
   forcedTheme: Theme | undefined
   theme: Accessor<Theme>
@@ -110,23 +106,69 @@ export const useTheme = (): ThemeContextValue => {
 }
 
 /** Suppress CSS transitions for a single paint cycle. */
-function suppressTransitionsOnce() {
+function suppressTransitionsOnce(nonce?: string) {
   const style = document.createElement('style')
+  if (nonce) style.nonce = nonce
   style.textContent = '*,*::before,*::after{transition:none!important}'
   document.head.appendChild(style)
   // Force a style recalculation so the rule takes before the DOM change.
-  void window.getComputedStyle(document.body).transition
+  if (document.body) void window.getComputedStyle(document.body).transition
   setTimeout(() => style.remove(), 1)
 }
 
-/**
- * Safe localStorage wrapper — treats any access failure as "nothing stored".
- * Covers Safari private mode, storage quota errors, and SSR environments.
- */
-const safeStorage = {
-  getItem: (key: string) => { try { return localStorage.getItem(key) } catch { return null } },
-  setItem: (key: string, value: string) => { try { localStorage.setItem(key, value) } catch {} },
-  removeItem: (key: string) => { try { localStorage.removeItem(key) } catch {} },
+/** Read a stored theme safely (Safari private mode, disabled storage, quota errors). */
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+/** SSR-safe localStorage signal using an identity codec and cross-tab sync. */
+function createPersistedTheme(
+  storageKey: string,
+  defaultTheme: Theme,
+): [Accessor<Theme>, (update: Theme | ((prev: Theme) => Theme)) => void] {
+  const [theme, setRaw] = createSignal<Theme>(
+    isServer ? defaultTheme : readStorage(storageKey) || defaultTheme,
+  )
+
+  if (!isServer) {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === storageKey || e.key === null) {
+        setRaw(e.newValue || defaultTheme)
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    onCleanup(() => window.removeEventListener('storage', onStorage))
+  }
+
+  const setTheme = (update: Theme | ((prev: Theme) => Theme)) => {
+    // Untrack so functional updaters reading `prev` never subscribe the caller.
+    const next = untrack(() => setRaw(update))
+    if (!isServer) {
+      try {
+        if (next) localStorage.setItem(storageKey, next)
+        else localStorage.removeItem(storageKey)
+      } catch {}
+    }
+  }
+
+  return [theme, setTheme]
+}
+
+/** Reactive `prefers-color-scheme: dark` query; always `false` on the server. */
+function createPrefersDark(): Accessor<boolean> {
+  const mql =
+    !isServer && typeof window.matchMedia === 'function' ? window.matchMedia(MEDIA) : undefined
+  const [matches, setMatches] = createSignal(mql ? mql.matches : false)
+  if (mql) {
+    const onChange = (e: MediaQueryListEvent) => setMatches(e.matches)
+    mql.addEventListener?.('change', onChange)
+    onCleanup(() => mql.removeEventListener?.('change', onChange))
+  }
+  return matches
 }
 
 /** Passthrough when nested — only the outermost provider owns the DOM. */
@@ -136,37 +178,13 @@ export function ThemeProvider(props: ThemeProviderProps) {
 }
 
 function ThemeImplementation(props: ThemeProviderProps) {
-  const config = createMemo<ThemeConfig>(() =>
-    resolveThemeConfig({
-      attribute: props.attribute,
-      storageKey: props.storageKey,
-      defaultTheme: props.defaultTheme ?? (props.enableSystem === false ? 'light' : 'system'),
-      forcedTheme: props.forcedTheme,
-      themes: props.themes,
-      value: props.value,
-      enableSystem: props.enableSystem,
-      enableColorScheme: props.enableColorScheme,
-    }),
-  )
+  const config = createMemo<ThemeConfig>(() => resolveThemeConfig(props))
 
   // The storage binding is fixed at creation — read once, outside tracking.
   const { storageKey, defaultTheme } = untrack(config)
+  const [preference, setPreference] = createPersistedTheme(storageKey, defaultTheme)
 
-  // Identity codec: localStorage must hold exactly what the pre-paint script
-  // reads back — `dark`, not makePersisted's default JSON `"dark"`.
-  const [preference, setPreference] = makePersisted<Theme>(
-    createSignal<Theme>(defaultTheme),
-    {
-      name: storageKey,
-      serialize: (v) => v,
-      deserialize: (v) => v,
-      // storageSync touches `window`, so it is client-only.
-      sync: isServer ? undefined : storageSync,
-      storage: isServer ? undefined : safeStorage,
-    },
-  )
-
-  const prefersDark = createMediaQuery(MEDIA)
+  const prefersDark = createPrefersDark()
   const systemTheme = createMemo<'light' | 'dark'>(() => (prefersDark() ? 'dark' : 'light'))
 
   /** Resolve `"system"` to the concrete mode it currently means. */
@@ -183,10 +201,15 @@ function ThemeImplementation(props: ThemeProviderProps) {
   {
     let prev: Theme | undefined
     createEffect(
-      () => ({ mode: resolve(props.forcedTheme ?? preference()), cfg: config(), quiet: props.disableTransitionOnChange }),
-      ({ mode, cfg, quiet }) => {
+      () => ({
+        mode: resolve(props.forcedTheme ?? preference()),
+        cfg: config(),
+        quiet: props.disableTransitionOnChange,
+        nonce: props.nonce,
+      }),
+      ({ mode, cfg, quiet, nonce }) => {
         if (quiet && prev !== undefined && prev !== mode) {
-          suppressTransitionsOnce()
+          suppressTransitionsOnce(nonce)
         }
         prev = mode
         applyTheme(cfg, mode, document.documentElement)
@@ -198,20 +221,19 @@ function ThemeImplementation(props: ThemeProviderProps) {
   const value: ThemeContextValue = {
     get themes() {
       const { themes, enableSystem } = config()
-      return enableSystem ? [...themes, 'system'] : themes
+      return enableSystem && !themes.includes('system') ? [...themes, 'system'] : themes
     },
     get forcedTheme() { return props.forcedTheme },
     theme: preference,
     resolvedTheme,
     systemTheme,
-    setTheme: (update) =>
-      setPreference(typeof update === 'function' ? update(preference()) : update),
+    setTheme: setPreference,
   }
 
   return (
     <ThemeContext value={value}>
       <Show when={props.injectScript !== false}>
-        <script nonce={props.nonce} innerHTML={themeScript(config())} />
+        <script nonce={props.nonce} innerHTML={untrack(() => themeScript(config()))} />
       </Show>
       {props.children}
     </ThemeContext>

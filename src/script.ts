@@ -43,30 +43,31 @@ export const MEDIA = '(prefers-color-scheme: dark)'
  */
 export function applyTheme(config: ThemeConfig, mode: string, element: HTMLElement): void {
   const map = config.value
-  const name = (map && map[mode]) || mode
+  const hasOwn = ({}).hasOwnProperty
+  const val = (key: string) => (map && hasOwn.call(map, key) ? (map[key] ?? '') : key)
+  const name = val(mode)
+  const toggle = (cls: string, add: boolean) =>
+    cls.split(/\s+/).forEach((part) => part && element.classList[add ? 'add' : 'remove'](part))
 
-  for (let i = 0; i < config.attribute.length; i++) {
-    const attr = config.attribute[i]!
+  config.attribute.forEach((attr) => {
+    if (!attr) return
     if (attr === 'class') {
-      for (let j = 0; j < config.themes.length; j++) {
-        const t = config.themes[j]!
-        element.classList.remove((map && map[t]) || t)
-      }
-      if (name) element.classList.add(name)
+      config.themes.forEach((t) => t && toggle(val(t), false))
+      toggle(name, true)
+    } else if (name) {
+      element.setAttribute(attr, name)
     } else {
-      // ThemeAttribute is 'class' | `data-${string}` — anything else is a data attribute.
-      if (name) element.setAttribute(attr, name)
-      else element.removeAttribute(attr)
+      element.removeAttribute(attr)
     }
-  }
+  })
 
-  if (config.enableColorScheme && (mode === 'light' || mode === 'dark')) {
-    element.style.colorScheme = mode
-  }
+  element.style.colorScheme =
+    config.enableColorScheme !== false && (mode === 'light' || mode === 'dark') ? mode : ''
 }
 
 /** Fill in every default and normalize `attribute` to an array. */
 export function resolveThemeConfig(options: ThemeScriptOptions = {}): ThemeConfig {
+  const enableSystem = options.enableSystem !== false
   return {
     attribute:
       options.attribute === undefined
@@ -75,13 +76,21 @@ export function resolveThemeConfig(options: ThemeScriptOptions = {}): ThemeConfi
           ? options.attribute
           : [options.attribute],
     storageKey: options.storageKey ?? 'theme',
-    defaultTheme: options.defaultTheme ?? 'system',
+    defaultTheme: options.defaultTheme ?? (enableSystem ? 'system' : 'light'),
     forcedTheme: options.forcedTheme,
     themes: options.themes ?? ['light', 'dark'],
     value: options.value ?? null,
-    enableSystem: options.enableSystem !== false,
+    enableSystem,
     enableColorScheme: options.enableColorScheme !== false,
   }
+}
+
+/** Escape characters that can break out of an inline `<script>` or JS string. */
+function escapeScriptJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
 }
 
 /**
@@ -89,22 +98,26 @@ export function resolveThemeConfig(options: ThemeScriptOptions = {}): ThemeConfi
  * browser paints. Place it in `<head>` — that is the only position that
  * reliably beats first paint (see `<ThemeProvider injectScript={false}>`).
  *
- * The applier is bound to a local (`var f=(…)`) rather than called by name,
- * so a minifier renaming the function cannot break the emitted call.
+ * Only the fields `applyTheme` reads are serialized, and non-default options
+ * are included only when needed so the inline payload stays minimal.
  */
 export function themeScript(options: ThemeScriptOptions = {}): string {
   const config = resolveThemeConfig(options)
-  const media = JSON.stringify(MEDIA)
+  const payload: Partial<ThemeConfig> = {
+    attribute: config.attribute,
+    themes: config.themes,
+  }
+  if (config.value) payload.value = config.value
+  if (!config.enableColorScheme) payload.enableColorScheme = false
 
-  return [
-    '(function(){',
-    `var c=${JSON.stringify(config)};`,
-    `var f=(${applyTheme.toString()});`,
-    'var m=c.forcedTheme;',
-    'if(!m){try{m=localStorage.getItem(c.storageKey)}catch(e){}}',
-    'if(!m)m=c.defaultTheme;',
-    `if(c.enableSystem&&m==='system')m=window.matchMedia(${media}).matches?'dark':'light';`,
-    'f(c,m,document.documentElement)',
-    '})()',
-  ].join('')
+  const mq = `window.matchMedia(${escapeScriptJson(MEDIA)}).matches?"dark":"light"`
+  const resolveMode = config.forcedTheme
+    ? `var m=${escapeScriptJson(config.forcedTheme)};`
+    : `var m;try{m=localStorage.getItem(${escapeScriptJson(config.storageKey)})}catch(e){}` +
+      (config.enableSystem && config.defaultTheme === 'system'
+        ? `if(!m||m==="system")m=${mq};`
+        : `m=m||${escapeScriptJson(config.defaultTheme)};` +
+          (config.enableSystem ? `if(m==="system")m=${mq};` : ''))
+
+  return `(function(){${resolveMode}(${applyTheme.toString()})(${escapeScriptJson(payload)},m,document.documentElement)})()`
 }
